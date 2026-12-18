@@ -2,52 +2,68 @@ name: GA6 night chart watcher (free isolated runner)
 on:
   workflow_dispatch:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '17 * * * *'
 permissions:
   contents: write
+  actions: write
 concurrency:
   group: ga6-night-chart-watcher
   cancel-in-progress: false
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: End checks after the GA6 deadline
+      - name: Check deadline
         shell: bash
         run: |
           if [ "$(date -u +%s)" -ge "$(date -u -d '2026-12-20 18:30:00 UTC' +%s)" ]; then
             echo "GA6_EXPIRED=1" >> "$GITHUB_ENV"
-            echo 'GA6 deadline has passed. No more chart checks.'
+            echo "GA6 deadline has passed."
           fi
-      - name: Check required private GA6 secret is available
+      - name: Check private GA6 configuration
         if: env.GA6_EXPIRED != '1'
         env:
           GA6_QUERY: ${{ secrets.GA6_QUERY }}
-        shell: bash
         run: |
-          test -s ga6_agent.py || { echo 'Missing ga6_agent.py'; exit 1; }
-          test -n "$GA6_QUERY" || { echo 'GA6_QUERY secret missing. Add in Settings > Secrets and variables > Actions'; exit 1; }
-      - name: Install free browser and OCR tools
+          test -s ga6_agent.py
+          test -n "$GA6_QUERY" || { echo "GA6_QUERY secret missing"; exit 1; }
+      - name: Install browser and OCR
         if: env.GA6_EXPIRED != '1'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y tesseract-ocr
           python -m pip install -q -r requirements.txt
           python -m playwright install --with-deps chromium
-      - name: Run offline parser tests (no network)
+      - name: Run offline tests
         if: env.GA6_EXPIRED != '1'
         run: python -m unittest discover -s tests -v
-      - name: Poll chart once; submit only if open
+      - name: Watch chart and renew session if needed
         if: env.GA6_EXPIRED != '1'
+        shell: bash
         env:
           GA6_QUERY: ${{ secrets.GA6_QUERY }}
           GITHUB_REPO: ${{ github.repository }}
           GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
           POLL_SECONDS: '30'
           RETRY_SECONDS: '30'
-        run: python ga6_agent.py --once
+        run: |
+          set +e
+          timeout --signal=TERM --kill-after=30s 20400s python -u ga6_agent.py
+          result=$?
+          set -e
+          if [ "$result" -eq 124 ]; then
+            if [ "$(date -u +%s)" -lt "$(date -u -d '2026-12-20 18:30:00 UTC' +%s)" ]; then
+              echo "Starting the next monitoring session."
+              gh workflow run ga6-manual-check.yml --repo "$GITHUB_REPOSITORY" --ref "${GITHUB_REF_NAME}"
+            fi
+          elif [ "$result" -ne 0 ]; then
+            exit "$result"
+          fi
