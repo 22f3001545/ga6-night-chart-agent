@@ -17,7 +17,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: End checks after the GA6 deadline
+        shell: bash
+        run: |
+          if [ "$(date -u +%s)" -ge "$(date -u -d '2026-12-20 18:30:00 UTC' +%s)" ]; then
+            echo "GA6_EXPIRED=1" >> "$GITHUB_ENV"
+            echo 'GA6 deadline has passed. No more chart checks.'
+          fi
       - name: Check required private GA6 secret is available
+        if: env.GA6_EXPIRED != '1'
         env:
           GA6_QUERY: ${{ secrets.GA6_QUERY }}
         shell: bash
@@ -25,14 +33,17 @@ jobs:
           test -s ga6_agent.py || { echo 'Missing ga6_agent.py'; exit 1; }
           test -n "$GA6_QUERY" || { echo 'GA6_QUERY secret missing. Add in Settings > Secrets and variables > Actions'; exit 1; }
       - name: Install free browser and OCR tools
+        if: env.GA6_EXPIRED != '1'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y tesseract-ocr
           python -m pip install -q -r requirements.txt
           python -m playwright install --with-deps chromium
       - name: Run offline parser tests (no network)
+        if: env.GA6_EXPIRED != '1'
         run: python -m unittest discover -s tests -v
       - name: Poll chart once; submit only if open
+        if: env.GA6_EXPIRED != '1'
         env:
           GA6_QUERY: ${{ secrets.GA6_QUERY }}
           GITHUB_REPO: ${{ github.repository }}
