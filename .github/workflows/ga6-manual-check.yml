@@ -1,0 +1,37 @@
+name: GA6 Night Chart - safe manual smoke check
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ga6-night-chart-watcher
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify source and private signed link are configured
+        env:
+          GA6_QUERY: ${{ secrets.GA6_QUERY }}
+        run: |
+          test -s ga6_agent.py || { echo "Upload ga6_agent.py first"; exit 1; }
+          test -n "$GA6_QUERY" || { echo "Add private GA6_QUERY repository secret first"; exit 1; }
+      - name: Install free OCR and browser dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y tesseract-ocr
+          python -m pip install -q -r requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: One chart status check
+        env:
+          GA6_QUERY: ${{ secrets.GA6_QUERY }}
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          POLL_SECONDS: "30"
+          RETRY_SECONDS: "30"
+        run: python ga6_agent.py --once
