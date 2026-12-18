@@ -1,6 +1,8 @@
-name: GA6 Night Chart - safe manual smoke check
+name: GA6 night chart watcher (free isolated runner)
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '*/5 * * * *'
 permissions:
   contents: write
 concurrency:
@@ -9,29 +11,32 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify source and private signed link are configured
+      - name: Check required private GA6 secret is available
         env:
           GA6_QUERY: ${{ secrets.GA6_QUERY }}
+        shell: bash
         run: |
-          test -s ga6_agent.py || { echo "Upload ga6_agent.py first"; exit 1; }
-          test -n "$GA6_QUERY" || { echo "Add private GA6_QUERY repository secret first"; exit 1; }
-      - name: Install free OCR and browser dependencies
+          test -s ga6_agent.py || { echo 'Missing ga6_agent.py'; exit 1; }
+          test -n "$GA6_QUERY" || { echo 'GA6_QUERY secret missing. Add in Settings > Secrets and variables > Actions'; exit 1; }
+      - name: Install free browser and OCR tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y tesseract-ocr
           python -m pip install -q -r requirements.txt
           python -m playwright install --with-deps chromium
-      - name: One chart status check
+      - name: Run offline parser tests (no network)
+        run: python -m unittest discover -s tests -v
+      - name: Poll chart once; submit only if open
         env:
           GA6_QUERY: ${{ secrets.GA6_QUERY }}
           GITHUB_REPO: ${{ github.repository }}
           GITHUB_TOKEN: ${{ github.token }}
-          POLL_SECONDS: "30"
-          RETRY_SECONDS: "30"
+          POLL_SECONDS: '30'
+          RETRY_SECONDS: '30'
         run: python ga6_agent.py --once
