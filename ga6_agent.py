@@ -330,33 +330,33 @@ def ocr_candidates(image_bytes: bytes) -> collections.Counter[int]:
 def choose_values(exact: dict, images: dict[str, bytes], buckets: dict, verbose=False) -> dict[str, int]:
     values = {}
     for code in CODES:
-        candidates = collections.Counter(exact.get(code, {}))
-        ocr_votes = collections.Counter()
-        if code in images:
-            ocr_votes = ocr_candidates(images[code])
-            candidates.update(ocr_votes)
-        if not candidates:
-            continue
-        # Strong exact values in page/tooltip must win over weak OCR guesses.
-        direct = [(n, wt) for n, wt in exact.get(code, {}).items()
-                  if wt >= 3 and bucket_ok(n, buckets.get(code))]
+        valid = lambda n: bucket_ok(n, buckets.get(code))
+        direct = [(n, wt) for n, wt in exact.get(code, {}).items() if wt >= 3 and valid(n)]
         direct.sort(key=lambda x: x[1], reverse=True)
         if direct and (len(direct) == 1 or direct[0][1] > direct[1][1]):
             values[code] = direct[0][0]
             LOG.info("%s accepted (%s) via exact page data", code, direct[0][0])
             continue
-        ranked = [(n, weight) for n, weight in candidates.most_common()
-                  if bucket_ok(n, buckets.get(code))]
-        if not ranked:
-            LOG.warning("%s: no candidate meets bucket cross-check", code)
+        if code not in images:
             continue
-        top, weight = ranked[0]
-        runner_up = ranked[1][1] if len(ranked) > 1 else 0
-        if ocr_votes.get(top, 0) >= 2 and weight >= runner_up + 2:
-            values[code] = top
-            LOG.info("%s accepted (%s) via offline OCR", code, top)
+        try:
+            from ga6_ocr_v2 import recognize, pick
+            tess, neural = recognize(images[code])
+            best = pick(tess, neural, valid)
+            if best is not None:
+                values[code] = best
+                LOG.info("%s accepted (%s); Tesseract votes=%d neural votes=%d",
+                         code, best, tess[best], neural[best])
+                continue
+        except Exception as exc:
+            LOG.warning("%s: enhanced OCR unavailable: %s", code, safe_status_message(exc))
+        votes = ocr_candidates(images[code])
+        ranked = [(n, w) for n, w in votes.most_common() if valid(n)]
+        if ranked and ranked[0][1] >= 2:
+            values[code] = ranked[0][0]
+            LOG.info("%s accepted (%s) via fallback OCR", code, ranked[0][0])
         else:
-            LOG.warning("%s uncertain (offline OCR disagreed); skipping instead of guessing", code)
+            LOG.warning("%s: no reliable evidence-backed OCR value", code)
     return values
 
 
@@ -471,8 +471,8 @@ def publish_github(report: dict, repo: str, token: str) -> str:
              "2. Poll /night-chart-status?GA6_QUERY every 30 seconds until active.\n"
              "3. With Playwright Chromium, load /questionData with GA6_QUERY.\n"
              "4. Inspect chart libraries, inline points, JSON responses and each D01–D12 date control.\n"
-             "5. Read direct exact revenue data or decode the embedded number images with offline Tesseract.\n"
-             "6. Compare independent OCR preprocessing runs and any displayed approximate bucket (USD / 5000); never invent an unreadable digit.\n"
+             "5. Read direct exact revenue data or decode the embedded number images with offline Tesseract and RapidOCR, using locally enhanced contrast and threshold variants.\n"
+             "6. Compare two local OCR engines, multiple preprocessing views and any displayed approximate bucket (USD / 5000); never invent an unreadable digit.\n"
              "7. Validate the 24-hex assignment ID and whole-dollar integers; write report.json.\n"
              "8. Publish report.json, README.md, extract.txt in the same commit.\n"
              "9. Submit the full-commit permalink to /night-chart-submit with the authorized quizSign.\n"
@@ -507,6 +507,7 @@ def main_loop(once=False, dry=False, stop_at_deadline=True):
     last_report: dict | None = None
     last_permalink: str | None = None
     last_score: float = 0.0
+    graded_permalink = None
     last_open = False
     LOG.info("Watcher initialized. Site=%s, repo=%s, interval=%ss, dry-run=%s", BASE, repo, interval, dry)
     while True:
@@ -528,6 +529,7 @@ def main_loop(once=False, dry=False, stop_at_deadline=True):
                 if last_open:
                     LOG.info("Window closed; resetting old submission for next chart")
                     last_report, last_permalink = None, None
+                    graded_permalink = None
                     last_attempt = 0
                 last_open = False
             else:
@@ -544,8 +546,9 @@ def main_loop(once=False, dry=False, stop_at_deadline=True):
                                 permalink = publish_github(fresh, repo, token)
                                 last_permalink, last_report = permalink, fresh
                                 LOG.info("Published %d values to a public GitHub commit", len(fresh["values"]))
-                            if last_permalink:
+                            if last_permalink and last_permalink != graded_permalink:
                                 result = submit(email, sign, last_permalink)
+                                graded_permalink = last_permalink
                                 LOG.info("Grader: %s/%s correct; best score %s",
                                          result.get("correct", "?"), result.get("total", "?"), result.get("score", "?"))
                                 last_score = float(result.get("score", last_score) or 0)
