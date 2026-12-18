@@ -3,8 +3,8 @@ Reproduction procedure – TDS GA6 night chart
 2. Poll /night-chart-status?GA6_QUERY every 30 seconds until active.
 3. With Playwright Chromium, load /questionData with GA6_QUERY.
 4. Inspect chart libraries, inline points, JSON responses and each D01–D12 date control.
-5. Read direct exact revenue data or decode the embedded number images with offline Tesseract.
-6. Compare independent OCR preprocessing runs and any displayed approximate bucket (USD / 5000); never invent an unreadable digit.
+5. Read direct exact revenue data or decode the embedded number images with offline Tesseract and RapidOCR, using locally enhanced contrast and threshold variants.
+6. Compare two local OCR engines, multiple preprocessing views and any displayed approximate bucket (USD / 5000); never invent an unreadable digit.
 7. Validate the 24-hex assignment ID and whole-dollar integers; write report.json.
 8. Publish report.json, README.md, extract.txt in the same commit.
 9. Submit the full-commit permalink to /night-chart-submit with the authorized quizSign.
